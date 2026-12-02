@@ -1,0 +1,125 @@
+name: Build Shavix Windows
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Vazirmatn font (falls back to bundled font)
+        shell: bash
+        run: |
+          for w in 400:Regular 500:Medium 700:Bold 900:Black; do
+            n="${w%%:*}"; f="${w##*:}"
+            rm -f v.ttf
+            if curl -fsSL --retry 3 -o v.ttf "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/ttf/Vazirmatn-$f.ttf" \
+               || curl -fsSL --retry 3 -o v.ttf "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-$f.ttf"; then
+              if [ -s v.ttf ]; then cp v.ttf "assets/fonts/app-$n.ttf"; echo "Vazirmatn $f installed"; fi
+            else
+              echo "::warning::Vazirmatn $f download failed, using bundled fallback"
+            fi
+          done
+          rm -f v.ttf
+          ls -la assets/fonts
+
+      - name: Set up NuGet (needed by flutter_tts / C++/WinRT)
+        uses: nuget/setup-nuget@v2
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: |
+          flutter config --enable-windows-desktop
+          flutter --version
+
+      - name: Generate Windows platform files
+        run: flutter create --platforms=windows --org com.shavix --project-name shavix .
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Harden Windows runner (crash handler, safe plugin loading, icon, window)
+        shell: pwsh
+        run: ./ci/windows/patch-runner.ps1
+
+      - name: Analyze (informational only)
+        continue-on-error: true
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Windows (release)
+        run: flutter build windows --release
+
+      - name: Bundle VC++ runtime and create portable ZIP
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build/windows -Recurse -Filter shavix.exe | Where-Object { $_.FullName -match '\\Release\\' } | Select-Object -First 1
+          if (-not $exe) { throw "shavix.exe not found" }
+          $dir = $exe.DirectoryName
+          foreach ($dll in 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            $src = Join-Path $env:WINDIR "System32\$dll"
+            if (Test-Path $src) { Copy-Item $src $dir -Force; Write-Host "bundled $dll" }
+          }
+          Copy-Item ci/windows/Shavix-Diagnostics.cmd $dir -Force
+          if (-not (Test-Path "$dir\data\app.so")) { throw "data\app.so missing" }
+          if (-not (Test-Path "$dir\data\flutter_assets")) { throw "data\flutter_assets missing" }
+          Write-Host "---- release folder ----"
+          Get-ChildItem $dir | Format-Table Name, Length
+          $ver = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path dist, stage/Shavix | Out-Null
+          Copy-Item "$dir\*" stage/Shavix -Recurse -Force
+          Compress-Archive -Path stage/Shavix -DestinationPath "dist/Shavix-Windows-Portable-$ver.zip" -Force
+          Get-ChildItem dist
+
+      - name: Smoke test (the app must start and stay alive)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:RELEASE_DIR\shavix.exe" -PassThru
+          Start-Sleep -Seconds 25
+          $log = Join-Path $env:LOCALAPPDATA 'Shavix'
+          if (Test-Path $log) { Get-ChildItem $log | ForEach-Object { Write-Host "==== $($_.Name)"; Get-Content $_.FullName } }
+          if ($p.HasExited) { throw "shavix.exe exited early with code $($p.ExitCode)" }
+          Write-Host "shavix.exe is running (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+
+      - name: Build installer (Inno Setup)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $iscc) { throw "Inno Setup not available" }
+          $out = (Resolve-Path dist).Path
+          & $iscc "/DAppVersion=$env:APP_VERSION" "/DSrcDir=$env:RELEASE_DIR" "/DOutDir=$out" ci/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem dist
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shavix-Windows
+          path: dist/*
+
+      - name: Publish GitHub Release (only for tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
