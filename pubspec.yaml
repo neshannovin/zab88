@@ -1,0 +1,44 @@
+name: shavix
+description: "Shavix - English learning for Persian speakers (Android & Windows): listening, speaking, reading, writing, grammar, TPRS, teacher assignments, online class with smart whiteboard."
+publish_to: 'none'
+version: 2.5.0+8
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  shared_preferences: ^2.2.0
+  flutter_tts: ^4.0.0
+  speech_to_text: ^7.3.0
+  flutter_webrtc: ^1.0.0
+  mqtt_client: ^10.0.0
+  record: ^7.1.0
+  audioplayers: ^6.0.0
+  path_provider: ^2.1.0
+  ffi: ^2.1.0
+  file_picker: ^13.4.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/fa/
+    - assets/word_emoji.txt
+  fonts:
+    - family: AppFont
+      fonts:
+        - asset: assets/fonts/app-400.ttf
+          weight: 400
+        - asset: assets/fonts/app-500.ttf
+          weight: 500
+        - asset: assets/fonts/app-700.ttf
+          weight: 700
+        - asset: assets/fonts/app-900.ttf
+          weight: 900
